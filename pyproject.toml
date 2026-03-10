@@ -1,0 +1,28 @@
+[project]
+name = "depnav"
+version = "0.1.0"
+description = "Library Dependency Navigator — analyze name collisions across Python and Node.js ecosystems"
+requires-python = ">=3.11"
+dependencies = [
+    "click>=8.1",
+    "httpx>=0.27",
+    "wordcloud>=1.9",
+    "matplotlib>=3.8",
+    "networkx>=3.2",
+]
+
+[project.scripts]
+depnav = "depnav.cli:cli"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/depnav"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = ["pytest>=8.0"]
