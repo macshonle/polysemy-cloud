@@ -10,6 +10,8 @@ from pathlib import Path
 
 from depnav.models import PackageInfo
 from depnav.registry import fetch_npm_package, fetch_pypi_package
+from depnav.registry_cocoapods import fetch_cocoapods_package
+from depnav.registry_maven import fetch_maven_package
 
 
 def resolve_input(target: str, ecosystem: str | None = None) -> tuple[PackageInfo, Path | None]:
@@ -37,11 +39,15 @@ def _is_local_path(target: str) -> bool:
 
 def _resolve_package_name(name: str, ecosystem: str | None) -> tuple[PackageInfo, None]:
     if not ecosystem:
-        raise ValueError(f"Ecosystem must be specified for package name '{name}' (use --ecosystem pypi or npm)")
+        raise ValueError(f"Ecosystem must be specified for package name '{name}' (use --ecosystem pypi|npm|cocoapods|maven)")
     if ecosystem == "pypi":
         return fetch_pypi_package(name), None
     elif ecosystem == "npm":
         return fetch_npm_package(name), None
+    elif ecosystem == "cocoapods":
+        return fetch_cocoapods_package(name), None
+    elif ecosystem == "maven":
+        return fetch_maven_package(name), None
     else:
         raise ValueError(f"Unknown ecosystem: {ecosystem}")
 
@@ -70,12 +76,18 @@ def _resolve_local(path: Path, ecosystem: str | None) -> tuple[PackageInfo, Path
     elif detected == "npm":
         deps = _parse_node_deps(path)
         return PackageInfo(name=name, ecosystem="npm", dependencies=deps), path
+    elif detected == "cocoapods":
+        deps = _parse_podfile_deps(path)
+        return PackageInfo(name=name, ecosystem="cocoapods", dependencies=deps), path
+    elif detected == "maven":
+        deps = _parse_gradle_deps(path)
+        return PackageInfo(name=name, ecosystem="maven", dependencies=deps), path
     else:
         raise ValueError(f"Unknown ecosystem: {detected}")
 
 
 def _detect_ecosystem(path: Path) -> str | None:
-    """Detect whether a directory is a Python or Node project."""
+    """Detect whether a directory is a Python, Node, iOS, or Java/Android project."""
     # Check Python indicators
     py_files = ["pyproject.toml", "setup.py", "setup.cfg", "requirements.txt"]
     for f in py_files:
@@ -84,6 +96,12 @@ def _detect_ecosystem(path: Path) -> str | None:
     # Check Node indicators
     if (path / "package.json").exists():
         return "npm"
+    # Check CocoaPods / iOS indicators
+    if (path / "Podfile").exists() or any(path.glob("*.podspec")):
+        return "cocoapods"
+    # Check Gradle / Maven indicators
+    if (path / "build.gradle").exists() or (path / "build.gradle.kts").exists() or (path / "pom.xml").exists():
+        return "maven"
     return None
 
 
@@ -182,3 +200,37 @@ def _parse_node_deps(path: Path) -> list[str]:
     data = json.loads(pkg_json.read_text())
     raw_deps = data.get("dependencies", {})
     return sorted(raw_deps.keys())
+
+
+def _parse_podfile_deps(path: Path) -> list[str]:
+    """Extract pod dependencies from Podfile."""
+    podfile = path / "Podfile"
+    if not podfile.exists():
+        return []
+    deps = []
+    for line in podfile.read_text().splitlines():
+        # Match: pod 'PodName' or pod "PodName"
+        match = re.match(r"\s*pod\s+['\"]([^'\"]+)['\"]", line)
+        if match:
+            deps.append(match.group(1).split("/")[0])  # strip subspecs
+    return sorted(set(deps))
+
+
+def _parse_gradle_deps(path: Path) -> list[str]:
+    """Extract dependencies from build.gradle or build.gradle.kts."""
+    deps = []
+    for gradle_file in ["build.gradle", "build.gradle.kts"]:
+        gf = path / gradle_file
+        if not gf.exists():
+            continue
+        text = gf.read_text()
+        # Match: implementation 'group:artifact:version' or implementation("group:artifact:version")
+        for match in re.finditer(
+            r"(?:implementation|api|compile)\s*[\(]?\s*['\"]([^'\"]+)['\"]",
+            text,
+        ):
+            coord = match.group(1)
+            parts = coord.split(":")
+            if len(parts) >= 2:
+                deps.append(f"{parts[0]}:{parts[1]}")
+    return sorted(set(deps))
