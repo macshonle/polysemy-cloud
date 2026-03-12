@@ -1,5 +1,11 @@
 """Cross-ecosystem concept analysis — identifies shared names across ecosystems
-and builds concept clusters from colocated names for LLM analysis."""
+and builds concept clusters from colocated names for LLM analysis.
+
+Supports two report formats:
+  - **scan-top** reports (``packages[].exported_names[]``): names a package *exports*.
+  - **usage-sample** reports (``shared_names[]``): names *imported from* multiple
+    packages in real-world GitHub files, with co-import context.
+"""
 
 from __future__ import annotations
 
@@ -12,49 +18,141 @@ from pathlib import Path
 from depnav.models import ConceptCluster, CrossEcosystemName
 
 
+# ---------------------------------------------------------------------------
+# Report type detection and normalisation
+# ---------------------------------------------------------------------------
+
+def _detect_report_type(report: dict) -> str:
+    """Return ``"scan-top"`` or ``"usage-sample"`` based on report structure."""
+    if "shared_names" in report:
+        return "usage-sample"
+    if "packages" in report:
+        return "scan-top"
+    # Fallback: look at metadata hints
+    meta = report.get("metadata", {})
+    if "files_analyzed" in meta or "packages_sampled" in meta:
+        return "usage-sample"
+    return "scan-top"
+
+
+def _extract_scan_top(
+    report: dict,
+) -> tuple[str, dict[str, dict], dict[str, set[str]]]:
+    """Extract ecosystem name-map and package-context from a scan-top report.
+
+    Returns:
+        (ecosystem, name_map, package_exports)
+        name_map:  {name: {"packages": [...], "kinds": [...]}}
+        package_exports:  {eco:pkg -> set of co-exported names}
+    """
+    eco = report.get("metadata", {}).get("ecosystem", "unknown")
+    name_map: dict[str, dict] = defaultdict(lambda: {"packages": [], "kinds": set()})
+    package_exports: dict[str, set[str]] = {}
+
+    for pkg_data in report.get("packages", []):
+        pkg_name = pkg_data.get("name", "")
+        pkg_key = f"{eco}:{pkg_name}"
+        pkg_export_names: set[str] = set()
+
+        for exp in pkg_data.get("exported_names", []):
+            ename = exp.get("name", "")
+            ekind = exp.get("kind", "")
+            if ename:
+                name_map[ename]["packages"].append(pkg_name)
+                name_map[ename]["kinds"].add(ekind)
+                pkg_export_names.add(ename)
+
+        if pkg_export_names:
+            package_exports[pkg_key] = pkg_export_names
+
+    # Deduplicate package lists and convert kind sets
+    for info in name_map.values():
+        info["packages"] = sorted(set(info["packages"]))
+        info["kinds"] = sorted(info["kinds"])
+
+    return eco, dict(name_map), package_exports
+
+
+def _extract_usage_sample(
+    report: dict,
+) -> tuple[str, dict[str, dict], dict[str, set[str]]]:
+    """Extract ecosystem name-map and package-context from a usage-sample report.
+
+    In usage-sample reports the "names" are imported identifiers and the
+    "packages" are the libraries they were imported from.  The co-location
+    context comes from ``per_package[pkg].common_co_imports`` — names that
+    appear in the same files.
+
+    Returns:
+        (ecosystem, name_map, package_context)
+        name_map:  {name: {"packages": [...], "kinds": ["import"]}}
+        package_context:  {eco:pkg -> set of co-imported names}
+    """
+    eco = report.get("metadata", {}).get("ecosystem", "unknown")
+    name_map: dict[str, dict] = defaultdict(lambda: {"packages": [], "kinds": set()})
+    package_context: dict[str, set[str]] = defaultdict(set)
+
+    for shared in report.get("shared_names", []):
+        sname = shared.get("name", "")
+        if not sname:
+            continue
+        pkgs = shared.get("packages", [])
+        name_map[sname]["packages"].extend(pkgs)
+        name_map[sname]["kinds"].add("import")
+
+        # Build co-location context: for each package that provides this name,
+        # gather the names that commonly co-occur with it in real files.
+        for pkg, pkg_info in shared.get("per_package", {}).items():
+            pkg_key = f"{eco}:{pkg}"
+            package_context[pkg_key].add(sname)
+            for co_name, _count in pkg_info.get("common_co_imports", []):
+                # co_name is "SomeName (from some_pkg)" — extract just the name
+                bare = co_name.split(" (from ")[0].strip()
+                if bare:
+                    package_context[pkg_key].add(bare)
+
+    # Also incorporate package_cooccurrence to enrich context
+    for co in report.get("package_cooccurrence", []):
+        pkg_a = co.get("package_a", "")
+        pkg_b = co.get("package_b", "")
+        if pkg_a and pkg_b:
+            package_context[f"{eco}:{pkg_a}"].add(pkg_b)
+            package_context[f"{eco}:{pkg_b}"].add(pkg_a)
+
+    # Deduplicate
+    for info in name_map.values():
+        info["packages"] = sorted(set(info["packages"]))
+        info["kinds"] = sorted(info["kinds"])
+
+    return eco, dict(name_map), dict(package_context)
+
+
 def build_cross_ecosystem_analysis(reports: list[dict]) -> dict:
     """Analyze name overlaps across multiple ecosystem reports.
 
-    Args:
-        reports: List of scan-top report dicts, each containing
-                 metadata.ecosystem, packages[].exported_names[].name/kind
+    Accepts both scan-top and usage-sample report formats (or a mix).
 
     Returns:
         Analysis dict with research_data, cross_ecosystem_names, concept_clusters.
     """
     # Step 1: Build per-ecosystem mappings: name -> {packages, kinds}
-    # and per-package export sets (for co-location analysis)
+    # and per-package export/context sets (for co-location analysis)
     ecosystem_names: dict[str, dict[str, dict]] = {}  # {eco: {name: {packages, kinds}}}
     package_exports: dict[str, set[str]] = {}  # {eco:pkg -> set of names}
     total_unique_per_eco: dict[str, int] = {}
+    report_types: dict[str, str] = {}
 
     for report in reports:
-        eco = report.get("metadata", {}).get("ecosystem", "unknown")
-        name_map: dict[str, dict] = defaultdict(lambda: {"packages": [], "kinds": set()})
+        rtype = _detect_report_type(report)
+        if rtype == "usage-sample":
+            eco, name_map, pkg_ctx = _extract_usage_sample(report)
+        else:
+            eco, name_map, pkg_ctx = _extract_scan_top(report)
 
-        for pkg_data in report.get("packages", []):
-            pkg_name = pkg_data.get("name", "")
-            pkg_key = f"{eco}:{pkg_name}"
-            pkg_export_names: set[str] = set()
-
-            for exp in pkg_data.get("exported_names", []):
-                ename = exp.get("name", "")
-                ekind = exp.get("kind", "")
-                if ename:
-                    name_map[ename]["packages"].append(pkg_name)
-                    name_map[ename]["kinds"].add(ekind)
-                    pkg_export_names.add(ename)
-
-            if pkg_export_names:
-                package_exports[pkg_key] = pkg_export_names
-
-        # Deduplicate package lists and convert kind sets
-        for info in name_map.values():
-            info["packages"] = sorted(set(info["packages"]))
-            info["kinds"] = sorted(info["kinds"])
-
-        ecosystem_names[eco] = dict(name_map)
+        ecosystem_names[eco] = name_map
+        package_exports.update(pkg_ctx)
         total_unique_per_eco[eco] = len(name_map)
+        report_types[eco] = rtype
 
     # Step 2: Find names appearing in 2+ ecosystems
     all_ecosystems = list(ecosystem_names.keys())
@@ -113,6 +211,7 @@ def build_cross_ecosystem_analysis(reports: list[dict]) -> dict:
         "total_unique_names_across_ecosystems": total_names_all_eco,
         "unique_names_per_ecosystem": total_unique_per_eco,
         "ecosystems_analyzed": all_ecosystems,
+        "report_types": report_types,
         "identifier_clash_rate": round(identifier_clash_rate, 4),
         "avg_concept_ambiguity": round(avg_ambiguity, 4),
         "concept_clash_comparison": (
@@ -273,8 +372,11 @@ def _build_text_summary(analysis: dict) -> list[str]:
     ecosystems = rd.get("ecosystems_analyzed", [])
     lines.append(f"Ecosystems analyzed: {', '.join(ecosystems)}")
     per_eco = rd.get("unique_names_per_ecosystem", {})
+    rtypes = rd.get("report_types", {})
     for eco, count in per_eco.items():
-        lines.append(f"  - {eco}: {count} unique exported names")
+        rtype = rtypes.get(eco, "scan-top")
+        label = "unique imported names" if rtype == "usage-sample" else "unique exported names"
+        lines.append(f"  - {eco}: {count} {label} (from {rtype} report)")
     lines.append(f"Total unique names across all ecosystems: {rd.get('total_unique_names_across_ecosystems', 0)}")
     lines.append(f"Names appearing in 2+ ecosystems: {rd.get('names_in_multiple_ecosystems', 0)}")
     lines.append(f"Identifier cross-ecosystem clash rate: {rd.get('identifier_clash_rate', 0):.1%}")

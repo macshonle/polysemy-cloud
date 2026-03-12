@@ -34,15 +34,21 @@ def _get_cache_path(ecosystem: str, name: str) -> Path:
 
 
 def _cached_get(url: str, ecosystem: str, name: str, headers: dict | None = None) -> dict:
-    """Fetch URL with file-based caching and rate limiting."""
+    """Fetch URL with file-based caching, rate limiting, and retries."""
+    from depnav.retry import retry_on_http_error
+
     cache_path = _get_cache_path(ecosystem, name)
     if cache_path.exists():
         return json.loads(cache_path.read_text())
 
     _rate_limit()
-    resp = httpx.get(url, timeout=REQUEST_TIMEOUT, headers=headers or {}, follow_redirects=True)
-    resp.raise_for_status()
-    data = resp.json()
+
+    def _do_fetch() -> dict:
+        resp = httpx.get(url, timeout=REQUEST_TIMEOUT, headers=headers or {}, follow_redirects=True)
+        resp.raise_for_status()
+        return resp.json()
+
+    data = retry_on_http_error(_do_fetch)
     cache_path.write_text(json.dumps(data))
     return data
 

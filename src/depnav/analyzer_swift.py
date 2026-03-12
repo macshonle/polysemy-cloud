@@ -8,7 +8,15 @@ from pathlib import Path
 from depnav.models import ExportedName
 
 # Swift public API patterns
-_SWIFT_PATTERNS = {
+#
+# Type declarations (class, struct, enum, protocol, actor, typealias) are
+# matched at any indentation since nested public types are still part of
+# the public API surface.
+#
+# Funcs and vars are restricted to top-level (non-indented) declarations
+# to exclude instance methods and stored properties inside type bodies.
+# In Swift source files, top-level declarations start at column 0.
+_SWIFT_TYPE_PATTERNS = {
     "public_class": re.compile(
         r"(?:^|\n)\s*(?:public|open)\s+(?:final\s+)?class\s+(\w+)", re.MULTILINE
     ),
@@ -21,19 +29,26 @@ _SWIFT_PATTERNS = {
     "public_protocol": re.compile(
         r"(?:^|\n)\s*public\s+protocol\s+(\w+)", re.MULTILINE
     ),
-    "public_func": re.compile(
-        r"(?:^|\n)\s*(?:public|open)\s+(?:static\s+|class\s+)?func\s+(\w+)", re.MULTILINE
-    ),
     "public_typealias": re.compile(
         r"(?:^|\n)\s*public\s+typealias\s+(\w+)", re.MULTILINE
-    ),
-    "public_var": re.compile(
-        r"(?:^|\n)\s*public\s+(?:static\s+)?(?:var|let)\s+(\w+)", re.MULTILINE
     ),
     "public_actor": re.compile(
         r"(?:^|\n)\s*public\s+actor\s+(\w+)", re.MULTILINE
     ),
 }
+
+# Funcs and vars: only match top-level (non-indented) declarations to
+# exclude instance methods and properties inside type bodies.
+_SWIFT_VALUE_PATTERNS = {
+    "public_func": re.compile(
+        r"^(?:public|open)\s+(?:static\s+|class\s+)?func\s+(\w+)", re.MULTILINE
+    ),
+    "public_var": re.compile(
+        r"^public\s+(?:static\s+)?(?:var|let)\s+(\w+)", re.MULTILINE
+    ),
+}
+
+_SWIFT_PATTERNS = {**_SWIFT_TYPE_PATTERNS, **_SWIFT_VALUE_PATTERNS}
 
 _SWIFT_KIND_MAP = {
     "public_class": "class",

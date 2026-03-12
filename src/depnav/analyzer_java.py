@@ -40,8 +40,14 @@ _JAVA_KIND_MAP = {
 }
 
 # Kotlin top-level declaration patterns
-# In Kotlin, top-level declarations are public by default unless marked private/internal
-_KOTLIN_PATTERNS = {
+# In Kotlin, top-level declarations are public by default unless marked private/internal.
+#
+# Type declarations (class, object, interface, enum, annotation, typealias)
+# are matched at any indentation since nested types are part of the API.
+#
+# Functions and vals are restricted to top-level (non-indented) to exclude
+# member functions and properties inside class bodies.
+_KOTLIN_TYPE_PATTERNS = {
     "class": re.compile(
         r"(?:^|\n)(?!.*(?:private|internal|protected)\s)(?:public\s+)?(?:data\s+|sealed\s+|abstract\s+|open\s+|value\s+|inline\s+)*class\s+(\w+)",
         re.MULTILINE,
@@ -53,13 +59,6 @@ _KOTLIN_PATTERNS = {
         r"(?:^|\n)(?!.*(?:private|internal)\s)(?:public\s+)?(?:fun\s+|sealed\s+)?interface\s+(\w+)",
         re.MULTILINE,
     ),
-    "fun": re.compile(
-        r"(?:^|\n)(?!.*(?:private|internal)\s)(?:public\s+)?(?:suspend\s+|inline\s+|infix\s+|operator\s+|tailrec\s+)*fun\s+(?:<[^>]+>\s+)?(\w+)",
-        re.MULTILINE,
-    ),
-    "val": re.compile(
-        r"(?:^|\n)(?!.*(?:private|internal)\s)(?:public\s+)?(?:const\s+)?val\s+(\w+)", re.MULTILINE
-    ),
     "typealias": re.compile(
         r"(?:^|\n)(?!.*(?:private|internal)\s)(?:public\s+)?typealias\s+(\w+)", re.MULTILINE
     ),
@@ -70,6 +69,19 @@ _KOTLIN_PATTERNS = {
         r"(?:^|\n)(?!.*(?:private|internal)\s)(?:public\s+)?annotation\s+class\s+(\w+)", re.MULTILINE
     ),
 }
+
+# Functions and vals: only match top-level (non-indented) declarations.
+_KOTLIN_VALUE_PATTERNS = {
+    "fun": re.compile(
+        r"^(?!.*(?:private|internal)\s)(?:public\s+)?(?:suspend\s+|inline\s+|infix\s+|operator\s+|tailrec\s+)*fun\s+(?:<[^>]+>\s+)?(\w+)",
+        re.MULTILINE,
+    ),
+    "val": re.compile(
+        r"^(?!.*(?:private|internal)\s)(?:public\s+)?(?:const\s+)?val\s+(\w+)", re.MULTILINE
+    ),
+}
+
+_KOTLIN_PATTERNS = {**_KOTLIN_TYPE_PATTERNS, **_KOTLIN_VALUE_PATTERNS}
 
 _KOTLIN_KIND_MAP = {
     "class": "class",
